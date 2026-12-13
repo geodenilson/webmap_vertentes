@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { SUPABASE_URL, SUPABASE_CHAVE, BASE_OFICIAL } from "./config.js";
 import { CAMADAS, TEMAS, RESUMO, CAMPOS_POPUP, VALOR_POPUP, SITUACAO_CAR } from "./camadas.js";
-import { exportarPDF } from "./pdf.js?v=20261213e";
+import { exportarPDF } from "./pdf.js?v=20261213f";
 import { prepararSimbologia, abrirSimbologia } from "./simbologia.js";
 import { itensLegenda, amostraDe, misturarComBranco, comClassesPresentes } from "./legenda.js";
 import {

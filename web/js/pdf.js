@@ -1,8 +1,8 @@
 // Exporta a vista do mapa numa folha A4 deitada, no layout da colecao de mapas:
-// o mapa principal e uma imagem em 300 dpi, sem o fundo de ruas, no tom da colecao;
-// mapinhas, titulo, norte, escala e legenda continuam em vetor. Mapinhas no alto a
-// esquerda (o Brasil em cima, os demais abaixo), escala no canto inferior esquerdo,
-// legenda em colunas embaixo a direita e fonte abaixo do quadro.
+// o mapa principal e uma imagem na resolucao escolhida, com o fundo que esta na tela
+// (mapa ou satelite); mapinhas, titulo, norte, escala e legenda continuam em vetor.
+// Mapinhas no alto a esquerda (o Brasil em cima, os demais abaixo), escala no canto
+// inferior esquerdo, legenda em colunas embaixo a direita e fonte abaixo do quadro.
 
 import { itensLegenda, misturarComBranco, comClassesPresentes, corDaClasse, amostraDe } from "./legenda.js";
 import { ROTULO_CLASSE } from "./camadas.js";
@@ -29,9 +29,8 @@ const MAPINHA_BRASIL_X = MAPINHA.x;
 const TOPO_MAPINHAS = QUADRO.y + 6.5;
 // Quantos mapinhas a folha leva (1 a 4, conforme o recorte). Definido a cada folha.
 let totalMapinhas = 1;
-// Tom dos mapas da colecao, no lugar da imagem de ruas.
+// Tom sob a foto, caso a imagem nao cubra o quadro por inteiro.
 const FUNDO_FOLHA = [239, 235, 226];
-const FUNDO_HEX = "#EFEBE2";
 
 function caixaDoMapinha(i) {
   return {
@@ -115,7 +114,7 @@ function esperarDesenho(map, limite = 30000) {
 }
 
 // Redesenha o mapa no tamanho da folha, deixa preparar() conferir as camadas e ajustar o
-// zoom, esconde o fundo de ruas e tira a foto. O mapa da tela volta como estava.
+// zoom, e tira a foto com o fundo que esta na tela. O mapa da tela volta como estava.
 async function fotografar(map, preparar, enquadrar = null) {
   const caixa = map.getContainer();
   const limitesIniciais = map.getBounds();
@@ -133,14 +132,9 @@ async function fotografar(map, preparar, enquadrar = null) {
 
   try {
     const extra = await preparar(map);
-    const restaurar = esconderFundo(map);
-    try {
-      await esperarDesenho(map);
-      const imagem = map.getCanvas().toDataURL("image/jpeg", 0.92);
-      return { imagem, centro: map.getCenter(), zoom: map.getZoom(), ...extra };
-    } finally {
-      restaurar();
-    }
+    await esperarDesenho(map);
+    const imagem = map.getCanvas().toDataURL("image/jpeg", 0.92);
+    return { imagem, centro: map.getCenter(), zoom: map.getZoom(), ...extra };
   } finally {
     caixa.classList.remove("exportando");
     caixa.setAttribute("style", estilo);
@@ -148,51 +142,6 @@ async function fotografar(map, preparar, enquadrar = null) {
     map.resize();
     map.jumpTo(camera);
   }
-}
-
-function urlDaFonte(fonte) {
-  const pedacos = [];
-  if (fonte?.url) pedacos.push(fonte.url);
-  if (Array.isArray(fonte?.tiles)) pedacos.push(...fonte.tiles);
-  if (Array.isArray(fonte?._options?.tiles)) pedacos.push(...fonte._options.tiles);
-  return pedacos.join(" ");
-}
-
-function fonteDoProjeto(map, sourceId) {
-  if (!sourceId) return false;
-  const fonte = map.getSource(sourceId);
-  if (!fonte) return false;
-  if (fonte.type === "geojson") return true;
-  return urlDaFonte(fonte).includes("/rpc/tile");
-}
-
-// Tira da foto o mapa de ruas e o satelite. Ficam as camadas do projeto, sobre o tom da colecao.
-function esconderFundo(map) {
-  const antes = new Map();
-  const fundo = map.getStyle().layers.find((layer) => layer.type === "background");
-  let corFundo = null;
-  for (const layer of map.getStyle().layers) {
-    const vis = layer.layout?.visibility ?? "visible";
-    if (vis === "none") continue;
-    const nosso = layer.type === "background"
-      || fonteDoProjeto(map, layer.source)
-      || (layer.type === "raster" && layer.id !== "satelite" && /cog/i.test(urlDaFonte(map.getSource(layer.source))));
-    if (nosso) continue;
-    antes.set(layer.id, vis);
-    map.setLayoutProperty(layer.id, "visibility", "none");
-  }
-  if (fundo) {
-    corFundo = map.getPaintProperty(fundo.id, "background-color");
-    map.setPaintProperty(fundo.id, "background-color", FUNDO_HEX);
-  }
-  return () => {
-    for (const [id, vis] of antes) {
-      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", vis);
-    }
-    if (fundo && corFundo != null && map.getLayer(fundo.id)) {
-      map.setPaintProperty(fundo.id, "background-color", corFundo);
-    }
-  };
 }
 
 // Camadas que de fato desenham alguma coisa no recorte da foto. Com um nucleo escolhido,
@@ -1105,6 +1054,7 @@ export async function exportarPDF(map, {
   resumos = [], fontesExtras = [], notaLegenda: nota = null, imovel = null, comInformacoes = false,
   formato = "pdf",
   dpi = 300,
+  fundo = "mapa",
 }) {
   definirFoto(dpi);
   const { jsPDF } = window.jspdf;
@@ -1146,7 +1096,10 @@ export async function exportarPDF(map, {
     if (!fontes.includes(texto)) fontes.push(texto);
   }
   fontes.push(...fontesExtras);
-  const rodape = `Fonte: ${fontes.join("; ")}. Base ${base}. `
+  const atribuicao = fundo === "satelite"
+    ? "Fundo: Esri World Imagery."
+    : "Fundo: © OpenStreetMap, OpenMapTiles, OpenFreeMap.";
+  const rodape = `Fonte: ${fontes.join("; ")}. Base ${base}. ${atribuicao} `
     + "Mapa de leitura em Web Mercator: áreas e números saem da base oficial, em SIRGAS 2000. "
     + `Projeto Vertentes, gerado em ${hoje.toLocaleDateString("pt-BR")}.`;
   doc.setFont("helvetica", "normal");
