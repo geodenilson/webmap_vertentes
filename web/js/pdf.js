@@ -1,7 +1,8 @@
 // Exporta a vista do mapa numa folha A4 deitada, no layout da colecao de mapas:
-// mapa na folha inteira, mapinhas de localizacao no alto a esquerda, titulo no alto,
-// norte no alto a direita, escala embaixo a esquerda, legenda em colunas embaixo a direita
-// e fonte abaixo do quadro.
+// o mapa principal e uma imagem em 300 dpi, sem o fundo de ruas, no tom da colecao;
+// mapinhas, titulo, norte, escala e legenda continuam em vetor. Mapinhas no alto a
+// esquerda (o Brasil em cima, os demais abaixo), escala no canto inferior esquerdo,
+// legenda em colunas embaixo a direita e fonte abaixo do quadro.
 
 import { itensLegenda, misturarComBranco, comClassesPresentes, corDaClasse, amostraDe } from "./legenda.js";
 import { ROTULO_CLASSE } from "./camadas.js";
@@ -9,25 +10,36 @@ import { ROTULO_CLASSE } from "./camadas.js";
 const FOLHA = { largura: 297, altura: 210 };
 const QUADRO = { x: 8, y: 8, largura: 281, altura: 186 };
 const RODAPE_Y = 199;
-// Tamanho, em pixels de tela, em que o mapa e redesenhado para a foto. Mantem a proporcao do
-// quadro; com pixelRatio 2 a imagem sai com cerca de 250 dpi no papel.
-const FOTO = { largura: 1405, pixelRatio: 2 };
+// A foto do mapa acompanha o dpi escolhido. 300 e o padrao; pixelRatio 2 mantem o canvas na metade.
+const FOTO = { largura: 1659, pixelRatio: 2, dpi: 300 };
 FOTO.altura = Math.round(FOTO.largura * QUADRO.altura / QUADRO.largura);
 
-// Mapinhas de localizacao, um embaixo do outro na esquerda, presos a base do mapa como a
-// legenda do outro lado, com o titulo dentro de cada quadro.
-const MAPINHA = { x: 11.5, largura: 40, altura: 34, separacao: 3, cabeca: 4.4 };
-const MAPINHA_BRASIL_X = MAPINHA.x;
-const BASE_QUADROS = QUADRO.y + QUADRO.altura - 3;
-// Quantos mapinhas a folha leva (2 a 4, conforme o recorte). Definido a cada folha.
-let totalMapinhas = 1;
-
-function topoDosMapinhas() {
-  return BASE_QUADROS - totalMapinhas * MAPINHA.altura - (totalMapinhas - 1) * MAPINHA.separacao;
+function definirFoto(dpi) {
+  const pedido = Number(dpi);
+  FOTO.dpi = Number.isFinite(pedido) ? Math.min(600, Math.max(72, Math.round(pedido))) : 300;
+  FOTO.pixelRatio = 2;
+  FOTO.largura = Math.round(QUADRO.largura / 25.4 * FOTO.dpi / FOTO.pixelRatio);
+  FOTO.altura = Math.round(FOTO.largura * QUADRO.altura / QUADRO.largura);
 }
 
+// Mapinhas de localizacao, um embaixo do outro, presos ao alto a esquerda. O do Brasil
+// e sempre o primeiro. A escala fica no canto inferior esquerdo, que esta livre.
+const MAPINHA = { x: 11.5, largura: 40, altura: 34, separacao: 3, cabeca: 4.4 };
+const MAPINHA_BRASIL_X = MAPINHA.x;
+const TOPO_MAPINHAS = QUADRO.y + 6.5;
+// Quantos mapinhas a folha leva (1 a 4, conforme o recorte). Definido a cada folha.
+let totalMapinhas = 1;
+// Tom dos mapas da colecao, no lugar da imagem de ruas.
+const FUNDO_FOLHA = [239, 235, 226];
+const FUNDO_HEX = "#EFEBE2";
+
 function caixaDoMapinha(i) {
-  return { x: MAPINHA.x, y: topoDosMapinhas() + i * (MAPINHA.altura + MAPINHA.separacao), largura: MAPINHA.largura, altura: MAPINHA.altura };
+  return {
+    x: MAPINHA.x,
+    y: TOPO_MAPINHAS + i * (MAPINHA.altura + MAPINHA.separacao),
+    largura: MAPINHA.largura,
+    altura: MAPINHA.altura,
+  };
 }
 
 // Norte oficial da colecao de mapas (Demandas/004, Norte.pdf), no alto a direita.
@@ -103,10 +115,10 @@ function esperarDesenho(map, limite = 30000) {
 }
 
 // Redesenha o mapa no tamanho da folha, deixa preparar() conferir as camadas e ajustar o
-// zoom, tira a foto e devolve o mapa da tela como estava.
+// zoom, esconde o fundo de ruas e tira a foto. O mapa da tela volta como estava.
 async function fotografar(map, preparar, enquadrar = null) {
   const caixa = map.getContainer();
-  const limites = map.getBounds();
+  const limitesIniciais = map.getBounds();
   const camera = { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
   const estilo = caixa.getAttribute("style") || "";
 
@@ -116,13 +128,19 @@ async function fotografar(map, preparar, enquadrar = null) {
   map.setPixelRatio(FOTO.pixelRatio);
   map.resize();
   if (enquadrar) map.fitBounds(enquadrar.limites, { duration: 0, padding: enquadrar.padding });
-  else map.fitBounds(limites, { duration: 0, padding: 0 });
+  else map.fitBounds(limitesIniciais, { duration: 0, padding: 0 });
   await esperarDesenho(map);
 
   try {
     const extra = await preparar(map);
-    const imagem = map.getCanvas().toDataURL("image/jpeg", 0.92);
-    return { imagem, centro: map.getCenter(), zoom: map.getZoom(), ...extra };
+    const restaurar = esconderFundo(map);
+    try {
+      await esperarDesenho(map);
+      const imagem = map.getCanvas().toDataURL("image/jpeg", 0.92);
+      return { imagem, centro: map.getCenter(), zoom: map.getZoom(), ...extra };
+    } finally {
+      restaurar();
+    }
   } finally {
     caixa.classList.remove("exportando");
     caixa.setAttribute("style", estilo);
@@ -130,6 +148,51 @@ async function fotografar(map, preparar, enquadrar = null) {
     map.resize();
     map.jumpTo(camera);
   }
+}
+
+function urlDaFonte(fonte) {
+  const pedacos = [];
+  if (fonte?.url) pedacos.push(fonte.url);
+  if (Array.isArray(fonte?.tiles)) pedacos.push(...fonte.tiles);
+  if (Array.isArray(fonte?._options?.tiles)) pedacos.push(...fonte._options.tiles);
+  return pedacos.join(" ");
+}
+
+function fonteDoProjeto(map, sourceId) {
+  if (!sourceId) return false;
+  const fonte = map.getSource(sourceId);
+  if (!fonte) return false;
+  if (fonte.type === "geojson") return true;
+  return urlDaFonte(fonte).includes("/rpc/tile");
+}
+
+// Tira da foto o mapa de ruas e o satelite. Ficam as camadas do projeto, sobre o tom da colecao.
+function esconderFundo(map) {
+  const antes = new Map();
+  const fundo = map.getStyle().layers.find((layer) => layer.type === "background");
+  let corFundo = null;
+  for (const layer of map.getStyle().layers) {
+    const vis = layer.layout?.visibility ?? "visible";
+    if (vis === "none") continue;
+    const nosso = layer.type === "background"
+      || fonteDoProjeto(map, layer.source)
+      || (layer.type === "raster" && layer.id !== "satelite" && /cog/i.test(urlDaFonte(map.getSource(layer.source))));
+    if (nosso) continue;
+    antes.set(layer.id, vis);
+    map.setLayoutProperty(layer.id, "visibility", "none");
+  }
+  if (fundo) {
+    corFundo = map.getPaintProperty(fundo.id, "background-color");
+    map.setPaintProperty(fundo.id, "background-color", FUNDO_HEX);
+  }
+  return () => {
+    for (const [id, vis] of antes) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", vis);
+    }
+    if (fundo && corFundo != null && map.getLayer(fundo.id)) {
+      map.setPaintProperty(fundo.id, "background-color", corFundo);
+    }
+  };
 }
 
 // Camadas que de fato desenham alguma coisa no recorte da foto. Com um nucleo escolhido,
@@ -193,8 +256,8 @@ function desenharEscala(doc, centro, zoom) {
   const metrosPorMm = metrosPorPixel * FOTO.largura / QUADRO.largura;
   const comprimento = escalaBonita(metrosPorMm * 45);
   const mm = comprimento / metrosPorMm;
-  // Centralizada embaixo: os cantos de baixo sao dos mapinhas e da legenda.
-  const x = QUADRO.x + QUADRO.largura / 2 - mm / 2;
+  // Canto inferior esquerdo: os mapinhas ficam no alto e a legenda na direita.
+  const x = QUADRO.x + 6;
   const y = QUADRO.y + QUADRO.altura - 8;
 
   const rotulo = comprimento >= 1000 ? `${(comprimento / 1000).toLocaleString("pt-BR")} km` : `${comprimento} m`;
@@ -379,7 +442,7 @@ function desenharMapinhas(doc, contornos, nucleoAtual) {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(7.8);
   doc.setTextColor(...VERDE);
-  textoComHalo(doc, "Localização", MAPINHA.x + MAPINHA.largura / 2, topoDosMapinhas() - 1.8, { align: "center" });
+  textoComHalo(doc, "Localização", MAPINHA.x + MAPINHA.largura / 2, TOPO_MAPINHAS - 1.6, { align: "center" });
 
   const brasil = moldura(doc, caixaDoMapinha(0), "No Brasil");
   const noBrasil = projetor(brasil, extensao(estados.map((e) => e.geometria)));
@@ -420,8 +483,8 @@ function desenharMapinhas(doc, contornos, nucleoAtual) {
 // senao, encostado logo depois dos mapinhas.
 // Titulo em caixa alta e subtitulo em negrito, sem caixa branca: os dois com halo branco.
 function desenharTitulo(doc, titulo, recorte) {
-  // Entre a margem esquerda e o norte; os mapinhas ficam embaixo.
-  const inicio = QUADRO.x + 6;
+  // Entre a coluna dos mapinhas e o norte.
+  const inicio = MAPINHA.x + MAPINHA.largura + 4;
   const fim = QUADRO.x + QUADRO.largura - NORTE.largura - 10;
   const centroFolha = FOLHA.largura / 2;
 
@@ -1038,9 +1101,12 @@ function desenharInformacoes(doc, resumos, { titulo, recorte, base, imovel }) {
 // Folha ----------------------------------------------------------------------
 
 export async function exportarPDF(map, {
-  titulo, recorte, nucleoAtual, municipioAtual, contornos, contornosMunicipios, camadas, catalogo, fundo, base,
+  titulo, recorte, nucleoAtual, municipioAtual, contornos, contornosMunicipios, camadas, catalogo, base,
   resumos = [], fontesExtras = [], notaLegenda: nota = null, imovel = null, comInformacoes = false,
+  formato = "pdf",
+  dpi = 300,
 }) {
+  definirFoto(dpi);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const hoje = new Date();
@@ -1056,6 +1122,8 @@ export async function exportarPDF(map, {
     map, (m) => arrumarLegenda(doc, m, camadas), enquadramentoDoImovel(imovel),
   );
 
+  doc.setFillColor(...FUNDO_FOLHA);
+  doc.rect(QUADRO.x, QUADRO.y, QUADRO.largura, QUADRO.altura, "F");
   doc.addImage(imagem, "JPEG", QUADRO.x, QUADRO.y, QUADRO.largura, QUADRO.altura);
   doc.setDrawColor(180, 174, 162);
   doc.setLineWidth(0.3);
@@ -1078,10 +1146,7 @@ export async function exportarPDF(map, {
     if (!fontes.includes(texto)) fontes.push(texto);
   }
   fontes.push(...fontesExtras);
-  const atribuicao = fundo === "satelite"
-    ? "Fundo: Esri World Imagery."
-    : "Fundo: © OpenStreetMap, OpenMapTiles, OpenFreeMap.";
-  const rodape = `Fonte: ${fontes.join("; ")}. Base ${base}. ${atribuicao} `
+  const rodape = `Fonte: ${fontes.join("; ")}. Base ${base}. `
     + "Mapa de leitura em Web Mercator: áreas e números saem da base oficial, em SIRGAS 2000. "
     + `Projeto Vertentes, gerado em ${hoje.toLocaleDateString("pt-BR")}.`;
   doc.setFont("helvetica", "normal");
@@ -1089,11 +1154,39 @@ export async function exportarPDF(map, {
   doc.setTextColor(...SUAVE);
   doc.text(doc.splitTextToSize(rodape, QUADRO.largura), QUADRO.x, RODAPE_Y);
 
-  desenharInformacoes(doc, resumos, {
-    titulo: titulo || "Projeto Vertentes", recorte, base, imovel: comInformacoes ? imovel : null,
-  });
+  if (comInformacoes) {
+    desenharInformacoes(doc, resumos, {
+      titulo: titulo || "Projeto Vertentes", recorte, base, imovel,
+    });
+  }
 
   const carimbo = `${hoje.getFullYear()}${String(hoje.getMonth() + 1).padStart(2, "0")}${String(hoje.getDate()).padStart(2, "0")}`
     + `_${String(hoje.getHours()).padStart(2, "0")}${String(hoje.getMinutes()).padStart(2, "0")}`;
-  doc.save(`Vertentes_mapa_${carimbo}.pdf`);
+  if (formato === "png") await baixarPng(doc, `Vertentes_mapa_${carimbo}.png`, FOTO.dpi);
+  else doc.save(`Vertentes_mapa_${carimbo}.pdf`);
+}
+
+// Cada página da folha vira um PNG a 300 dpi. Com as informações ligadas, sai uma imagem por página.
+async function baixarPng(doc, nome, dpi) {
+  const pdfjs = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs";
+  const dados = new Uint8Array(doc.output("arraybuffer"));
+  const arquivo = await pdfjs.getDocument({ data: dados }).promise;
+  const base = nome.replace(/\.png$/, "");
+  for (let i = 1; i <= arquivo.numPages; i += 1) {
+    const pagina = await arquivo.getPage(i);
+    const vista = pagina.getViewport({ scale: dpi / 72 });
+    const tela = document.createElement("canvas");
+    tela.width = Math.round(vista.width);
+    tela.height = Math.round(vista.height);
+    await pagina.render({ canvasContext: tela.getContext("2d"), viewport: vista }).promise;
+    const blob = await new Promise((ok) => tela.toBlob(ok, "image/png"));
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = arquivo.numPages > 1 ? `${base}_${i}.png` : nome;
+    link.click();
+    await new Promise((resolver) => setTimeout(resolver, 400));
+    URL.revokeObjectURL(url);
+  }
 }

@@ -24,6 +24,12 @@ export function prepararSimbologia(camadas) {
     // nao serve mais e fica de lado.
     const mesmoTipo = s && Object.keys(s.pintura ?? {}).every((prop) => prop in camada.pintura);
     if (!s || !mesmoTipo) continue;
+    // O padrão antigo do núcleo (preenchimento a 25% e contorno 2,2) não se sobrepõe ao novo.
+    if (camada.id === "nucleos_malha_2025"
+      && s.pintura?.["fill-opacity"] === 0.25
+      && s.pintura?.["fill-color"]?.toLowerCase?.() === "#d5e4cd"
+      && s.contorno?.["line-width"] === 2.2
+      && s.contorno?.["line-color"]?.toLowerCase?.() === "#2f5e2a") continue;
     camada.pintura = s.pintura;
     if (s.contorno) camada.contorno = s.contorno;
     camada.legenda = s.legenda;

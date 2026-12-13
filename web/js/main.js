@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { SUPABASE_URL, SUPABASE_CHAVE, BASE_OFICIAL } from "./config.js";
 import { CAMADAS, TEMAS, RESUMO, CAMPOS_POPUP, VALOR_POPUP, SITUACAO_CAR } from "./camadas.js";
-import { exportarPDF } from "./pdf.js";
+import { exportarPDF } from "./pdf.js?v=20261213e";
 import { prepararSimbologia, abrirSimbologia } from "./simbologia.js";
 import { itensLegenda, amostraDe, misturarComBranco, comClassesPresentes } from "./legenda.js";
 import {
@@ -375,7 +375,7 @@ function adicionarCamada(camada) {
       },
     });
   }
-  if (camada.rotulo) adicionarRotulo(camada, comum);
+  if (camada.rotulo && !camada.rotuloExterno) adicionarRotulo(camada, comum);
 }
 
 // Rotulos -----------------------------------------------------------------------
@@ -387,10 +387,19 @@ const rotuladas = new Set(lerRotuladas());
 const rotulosCarregados = new Map();
 
 function lerRotuladas() {
+  const padrao = ["sedes_municipais_bc250_2025", "limite_estadual_malha_2025"];
   try {
     const salvas = JSON.parse(localStorage.getItem(CHAVE_ROTULOS) || "null");
-    return Array.isArray(salvas) ? salvas : ["sedes_municipais_bc250_2025"];
-  } catch { return ["sedes_municipais_bc250_2025"]; }
+    const lista = Array.isArray(salvas) ? salvas : [...padrao];
+    // A sigla da UF já aparecia sempre. O botão Aa passa a comandá-la, e na primeira
+    // abertura depois da mudança ela continua ligada.
+    if (!localStorage.getItem("vertentes_rotulos_uf_botao")) {
+      if (!lista.includes("limite_estadual_malha_2025")) lista.push("limite_estadual_malha_2025");
+      localStorage.setItem("vertentes_rotulos_uf_botao", "1");
+      localStorage.setItem(CHAVE_ROTULOS, JSON.stringify(lista));
+    }
+    return lista;
+  } catch { return padrao; }
 }
 
 function ehPoligono(camada) {
@@ -401,12 +410,20 @@ function adicionarRotulo(camada, comum) {
   const id = `${camada.id}__rotulo`;
   const texto = {
     visibility: "none",
-    "text-font": ["Noto Sans Regular"],
-    "text-size": 11,
-    "text-max-width": 9,
+    "text-font": [camada.rotuloNegrito ? "Noto Sans Bold" : "Noto Sans Regular"],
+    "text-size": camada.rotuloTamanho || 11,
+    "text-max-width": camada.rotuloSobrepor ? 12 : 9,
     "text-padding": 4,
   };
-  const pintura = { "text-color": "#2b2b2b", "text-halo-color": "#ffffff", "text-halo-width": 1.4 };
+  if (camada.rotuloSobrepor) {
+    texto["text-allow-overlap"] = true;
+    texto["text-ignore-placement"] = true;
+  }
+  const pintura = {
+    "text-color": camada.rotuloCor || "#2b2b2b",
+    "text-halo-color": "#ffffff",
+    "text-halo-width": 1.4,
+  };
   if (ehPoligono(camada)) {
     mapa.addSource(id, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     mapa.addLayer({ id, type: "symbol", source: id, layout: { ...texto, "text-field": ["get", "nome"] }, paint: pintura });
@@ -473,7 +490,9 @@ function atualizarVisibilidade() {
     for (const sufixo of ["", "__contorno", "__ponto"]) {
       if (mapa.getLayer(camada.id + sufixo)) mapa.setLayoutProperty(camada.id + sufixo, "visibility", valor);
     }
-    if (mapa.getLayer(`${camada.id}__rotulo`)) {
+    if (camada.rotuloExterno && mapa.getLayer(camada.rotuloExterno)) {
+      mapa.setLayoutProperty(camada.rotuloExterno, "visibility", rotuloVisivel(camada) ? "visible" : "none");
+    } else if (mapa.getLayer(`${camada.id}__rotulo`)) {
       const comNome = rotuloVisivel(camada);
       mapa.setLayoutProperty(`${camada.id}__rotulo`, "visibility", comNome ? "visible" : "none");
       if (comNome) carregarRotulos(camada);
@@ -1474,7 +1493,10 @@ async function buscarResumos(escolhas, aviso) {
 
 $("dialogo-pdf").addEventListener("submit", async (evento) => {
   evento.preventDefault();
-  const comInformacoes = document.querySelector('input[name="modo-pdf"]:checked').value === "informacoes";
+  const formato = document.querySelector('input[name="formato-pdf"]:checked').value;
+  const comInformacoes = $("informacoes-pdf").checked;
+  const dpiPedido = Number($("dpi-pdf").value);
+  const dpi = Number.isFinite(dpiPedido) ? Math.min(600, Math.max(72, Math.round(dpiPedido))) : 300;
   const escolhas = comInformacoes ? camadasDasInformacoes() : [];
 
   const botao = $("confirmar-pdf");
@@ -1486,7 +1508,9 @@ $("dialogo-pdf").addEventListener("submit", async (evento) => {
     if (escolhas.length) {
       resumos = await buscarResumos(escolhas, avisoDialogo);
     }
-    avisoDialogo.textContent = "Desenhando o mapa na folha. Leva alguns segundos.";
+    avisoDialogo.textContent = formato === "png"
+      ? `Desenhando a imagem em ${dpi} dpi. Leva alguns segundos.`
+      : "Desenhando o mapa na folha. Leva alguns segundos.";
     await carregarContornosMunicipios(nucleoAtual);
     detalhePDF = true;
     recarregarTiles();
@@ -1505,6 +1529,8 @@ $("dialogo-pdf").addEventListener("submit", async (evento) => {
         ...imovelAtual(), municipio: municipioAtual?.nm_mun ?? imovelAtual().municipio, chave: chaveDoLimite(),
       },
       comInformacoes,
+      formato,
+      dpi,
       catalogo,
       fundo,
       base: BASE_OFICIAL,
@@ -1512,10 +1538,12 @@ $("dialogo-pdf").addEventListener("submit", async (evento) => {
     });
     fecharDialogoPDF();
     $("aviso-pdf").hidden = false;
-    $("aviso-pdf").textContent = "PDF salvo na pasta de downloads.";
+    $("aviso-pdf").textContent = formato === "png"
+      ? "PNG salvo na pasta de downloads."
+      : "PDF salvo na pasta de downloads.";
   } catch (erro) {
     console.error(erro);
-    avisoDialogo.textContent = "Não foi possível gerar o PDF. Veja o console do navegador.";
+    avisoDialogo.textContent = "Não foi possível gerar o arquivo. Veja o console do navegador.";
   } finally {
     botao.disabled = false;
     if (detalhePDF) {
